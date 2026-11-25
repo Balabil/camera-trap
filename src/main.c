@@ -33,9 +33,16 @@ void init_interrupts();
 void init_timer1();
 void init_adc();
 void init_timer0();
+int get_elapsed_time();
 // Define bool for motion detection flag
-volatile uint8_t motion_detected_PIR1 = 0;
-volatile uint8_t motion_detected_PIR2 = 0;
+volatile uint8_t PIR1_triggered = 0;
+volatile uint8_t PIR2_triggered = 0;
+// Flag to check if PIR sensors are high (triggered)
+volatile uint8_t PIR1_high = 0;
+volatile uint8_t PIR2_high = 0;
+// Settled flag for PIR sensors
+volatile uint8_t PIR1_settled = 0;
+volatile uint8_t PIR2_settled = 0;
 volatile uint16_t ldr_value = 0;
 volatile uint16_t pot_value = 0;
 volatile uint16_t timer0_counter = 0;
@@ -49,9 +56,25 @@ const uint16_t SERVO_MIN_COUNTS = 2300;
 const uint16_t SERVO_MAX_COUNTS = 3700;
 const uint16_t SERVO_CENTRE_COUNTS = 3000;
 const uint16_t SERVO_RANGE_COUNTS = 2000;
+const uint16_t PIR_SETTLING_TIME_MS = 200; // Example settling time in timer0 counts
+
+int get_elapsed_time()
+{
+    // Return the elapsed time since the last timer0 reset
+    cli(); // Disable global interrupts temporarily to safely read timer0_counter
+    uint16_t elapsed = timer0_counter - current_timer0_counter;
+    sei(); // Re-enable global interrupts
+    return elapsed;
+}
 
 int main(void)
 {
+    uint16_t elapsed_time = get_elapsed_time();
+    uint16_t pir1_prev_state = 0;
+    uint16_t pir2_prev_state = 0;
+    uint16_t changed_at_ms = 0;
+    uint16_t current_time_ms = 0;
+    uint16_t combination_held_time_ms = 0;
     // Initialize motion sensors
     init_motion_sensors();
     // Initialise LDR (Light Dependent Resistor) for ambient light sensing
@@ -74,8 +97,27 @@ int main(void)
     // put your main code here, to run repeatedly:
     while (1)
     {
-        // Check if motion is detected
-        if ((motion_detected_PIR1 || motion_detected_PIR2) && timer0_active == 0)
+        // Update PIR sensor settled times
+        cli(); // Disable global interrupts temporarily to safely update PIR settled times
+        current_time_ms = timer0_counter;
+        // Work out the current combined PIR state (PIR1_high and PIR2_high)
+        if(PIR1_high != pir1_prev_state && PIR2_high != pir2_prev_state)
+        {
+            pir1_prev_state = PIR1_high;
+            pir2_prev_state = PIR2_high;
+            changed_at_ms = current_time_ms;
+        } else {
+            // Get the duration for which the combination has been held
+            combination_held_time_ms = current_time_ms - changed_at_ms;
+            if (combination_held_time_ms >= PIR_SETTLING_TIME_MS) {
+                PIR1_settled = 1;
+                PIR2_settled = 1;
+            }
+        }
+
+        sei(); // Re-enable global interrupts
+        // Check if motion is detected & timer0 is not active
+        if ((PIR1_triggered || PIR2_triggered) && timer0_active == 0)
         {
             // Check if ambient light is below the threshold
             if (ldr_value < LDR_THRESHOLD)
@@ -84,12 +126,12 @@ int main(void)
                 PORTB |= (1 << LED);
             }
 
-            if (motion_detected_PIR1 && !motion_detected_PIR2)
+            if (PIR1_triggered && !PIR2_triggered)
             {
                 // Move servo to the left
                 OCR1A = SERVO_MIN_COUNTS;
             }
-            else if (!motion_detected_PIR1 && motion_detected_PIR2)
+            else if (!PIR1_triggered && PIR2_triggered)
             {
                 // Move servo to the right
                 OCR1A = SERVO_MAX_COUNTS;
@@ -102,24 +144,23 @@ int main(void)
             current_timer0_counter = timer0_counter;
             timer0_active = 1;
         }
-        else
+        else if(timer0_active == 0)
         {
-            if(timer0_active == 0)
-            {
-                // Turn off the White LED
-                PORTB &= ~(1 << LED);
-                // Move servo to the centre
-                OCR1A = SERVO_CENTRE_COUNTS;
-            }
+            // Turn off the White LED
+            PORTB &= ~(1 << LED);
+            // Move servo to the centre
+            OCR1A = SERVO_CENTRE_COUNTS;
         }
+        
         cli(); // Disable global interrupts temporarily to safely read timer0_counter
-        uint16_t elapsed_time = timer0_counter - current_timer0_counter;
+        elapsed_time = get_elapsed_time();
         if (timer0_active && (elapsed_time >= 3000))
         {
             // Reset the timer0 state
             timer0_active = 0;
             current_timer0_counter = 0;
         }
+        sei();
     }
 
     return 0;
@@ -205,26 +246,28 @@ void init_adc() {
 // Interrupt service routine for INT0
 ISR(INT0_vect)
 {
+    PIR1_triggered = 1;
     // Check PIR sensor state on PD2
     if (PIND & (1 << PIR1))
     {
-        motion_detected_PIR1 = 1;
+        PIR1_high = 1;
     } else 
     {
-        motion_detected_PIR1 = 0;
+        PIR1_high = 0;
     }
 }
 
 // Interrupt service routine for INT1
 ISR(INT1_vect)
 {
+    PIR2_triggered = 1;
     // Check PIR sensor state on PIR2 (PD3)
     if (PIND & (1 << PIR2))
     {
-        motion_detected_PIR2 = 1;
+        PIR2_high = 1;
     } else 
     {
-        motion_detected_PIR2 = 0;
+        PIR2_high = 0;
     }
 }
 
