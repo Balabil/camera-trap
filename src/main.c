@@ -11,6 +11,8 @@
 #include "timer.h"
 #include "sensors.h"
 #include "actuators.h"
+#include "usart.h"
+#include "display.h"
 
 // State tracking variables for PIR settling and cooldown
 static uint16_t left_pir_last_state = 0;
@@ -36,6 +38,8 @@ static void init_system(void)
     init_sensor_interrupts();
     init_timer0_interrupt();
     init_adc();
+    init_usart();
+    init_lcd();
     sei();
 }
 
@@ -87,7 +91,12 @@ static void handle_motion(void)
     last_acted_left = left_pir_last_state;
     last_acted_right = right_pir_last_state;
 
-    if (light_level < LDR_THRESHOLD)
+    cli();
+    uint16_t current_ldr = light_level;
+    uint16_t current_battery = battery_level;
+    sei();
+
+    if (current_ldr < LDR_THRESHOLD)
     {
         led_on();
     }
@@ -95,15 +104,20 @@ static void handle_motion(void)
     if (left_pir_last_state && !right_pir_last_state)
     {
         servo_set_position(SERVO_MIN_COUNTS);
+        lcd_show_status("Motion: LEFT", current_ldr, current_battery);
     }
     else if (!left_pir_last_state && right_pir_last_state)
     {
         servo_set_position(SERVO_MAX_COUNTS);
+        lcd_show_status("Motion: RIGHT", current_ldr, current_battery);
     }
     else if (left_pir_last_state && right_pir_last_state)
     {
         servo_set_position(SERVO_CENTRE_COUNTS);
+        lcd_show_status("Motion: CENTRE", current_ldr, current_battery);
     }
+
+    USART_send_capture_request(current_ldr, current_battery);
 
     hold_started_at_ms = now_ms;
     holding = 1;
@@ -111,14 +125,27 @@ static void handle_motion(void)
 
 static void update_hold_state(void)
 {
+    uint8_t hold_expired = 0;
+    uint16_t current_ldr = 0;
+    uint16_t current_battery = 0;
+
     cli();
     uint16_t hold_elapsed_ms = get_hold_elapsed_ms();
     if (holding && (hold_elapsed_ms >= HOLD_TIME_MS))
     {
         holding = 0;
         hold_started_at_ms = 0;
+        current_ldr = light_level;
+        current_battery = battery_level;
+        hold_expired = 1;
     }
     sei();
+
+    // Perform slow LCD write with interrupts enabled
+    if (hold_expired)
+    {
+        lcd_show_status("Status: IDLE", current_ldr, current_battery);
+    }
 }
 
 int main(void)
