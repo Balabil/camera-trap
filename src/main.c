@@ -6,6 +6,7 @@
 
 #include <avr/io.h>
 #include <avr/interrupt.h>
+#include <avr/sleep.h>
 
 #include "config.h"
 #include "timer.h"
@@ -13,6 +14,7 @@
 #include "actuators.h"
 #include "usart.h"
 #include "display.h"
+#include "ina219.h"
 
 // State tracking variables for PIR settling and cooldown
 static uint16_t left_pir_last_state = 0;
@@ -27,6 +29,12 @@ static uint8_t last_acted_left = 0;
 static uint8_t last_acted_right = 0;
 static uint16_t last_acted_at_ms = 0;
 
+static const uint16_t SERVO_MOVE_MS = 500;
+static uint8_t  capture_pending = 0;
+static uint16_t capture_scheduled_at_ms = 0;
+static uint16_t pending_ldr = 0;
+static uint16_t last_idle_sample_ms = 0;
+
 static void init_system(void)
 {
     init_motion_sensors();
@@ -40,6 +48,8 @@ static void init_system(void)
     init_adc();
     init_usart();
     init_lcd();
+    init_ina219();
+    set_sleep_mode(SLEEP_MODE_IDLE);
     sei();
 }
 
@@ -117,7 +127,9 @@ static void handle_motion(void)
         lcd_show_status("Motion: CENTRE", current_ldr, current_battery);
     }
 
-    USART_send_capture_request(current_ldr, current_battery);
+    pending_ldr = current_ldr;
+    capture_scheduled_at_ms = now_ms;
+    capture_pending = 1;
 
     hold_started_at_ms = now_ms;
     holding = 1;
@@ -148,6 +160,27 @@ static void update_hold_state(void)
     }
 }
 
+static void handle_pending_capture(void)
+{
+    if (capture_pending && (now_ms - capture_scheduled_at_ms >= SERVO_MOVE_MS))
+    {
+        capture_pending = 0;
+        uint16_t power_mw = ina219_get_power_mw();
+        USART_send_capture_request(pending_ldr, power_mw);
+    }
+}
+
+static void update_idle_power_display(void)
+{
+    if (!holding && (now_ms - last_idle_sample_ms >= 1000))
+    {
+        last_idle_sample_ms = now_ms;
+        int16_t current_x10 = ina219_get_current_tenths_ma(); // e.g., 145 = 14.5 mA
+        uint16_t bus_mv = ina219_get_bus_voltage_mv();    // e.g., 4980 = 4.98 V
+        // Format and display on LCD, e.g.: "%d.%dmA %u.%02uV"
+    }
+}
+
 int main(void)
 {
     init_system();
@@ -157,6 +190,11 @@ int main(void)
         update_pir_settled_states();
         handle_motion();
         update_hold_state();
+        handle_pending_capture();
+        update_idle_power_display();
+
+        // Enter IDLE sleep mode to save power
+        sleep_mode();
     }
 
     return 0;

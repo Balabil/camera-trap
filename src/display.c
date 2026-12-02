@@ -50,3 +50,34 @@ void lcd_show_status(const char *line1, uint16_t ldr, uint16_t battery)
     Lcd4_Set_Cursor(2, 0);
     Lcd4_Write_String(buf2);
 }
+
+void lcd_show_message(const char *line1, const char *line2)
+{
+    char buf1[17];
+    char buf2[17];
+
+    snprintf(buf1, sizeof(buf1), "%-16.16s", line1);
+    snprintf(buf2, sizeof(buf2), "%-16.16s", line2);
+
+    Lcd4_Set_Cursor(1, 0);
+    Lcd4_Write_String(buf1);
+    Lcd4_Set_Cursor(2, 0);
+    Lcd4_Write_String(buf2);
+}
+
+void lcd_show_idle_power(int16_t current_x10, uint16_t bus_mv)
+{
+    char buf2[17];
+
+    // Clamp negative noise to 0 for display
+    if (current_x10 < 0) current_x10 = 0;
+
+    uint16_t ma_whole = (uint16_t)(current_x10 / 10);
+    uint8_t  ma_frac  = (uint8_t)(current_x10 % 10);
+    uint16_t v_whole  = bus_mv / 1000;
+    uint16_t v_frac   = (bus_mv % 1000) / 10; // Two decimal places
+
+    // Example: "14.5mA   4.98V  "
+    snprintf(buf2, sizeof(buf2), "%u.%umA %u.%02uV", ma_whole, ma_frac, v_whole, v_frac);
+    lcd_show_message("Status: IDLE", buf2);
+}
